@@ -236,6 +236,7 @@ NORETURN void _exit_cleanup(int code, const char *file, int line)
 				dry_run ? " (DRY RUN)" : "");
 		}
 
+		close_wrapper_lib();
 #include "case_N.h"
 		switch_step++;
 
