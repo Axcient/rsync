@@ -142,7 +142,7 @@ const char undetermined_hostname[] = "UNDETERMINED";
 int start_socket_client(char *host, int remote_argc, char *remote_argv[],
 			int argc, char *argv[])
 {
-	int fd, ret;
+	int fd_in, fd_out, ret;
 	char *p, *user = NULL;
 
 	/* This is redundant with code in start_inband_exchange(), but this
@@ -160,17 +160,20 @@ int start_socket_client(char *host, int remote_argc, char *remote_argv[],
 		*p = '\0';
 	}
 
-	fd = open_socket_out_wrapped(host, rsync_port, bind_address, default_af_hint);
-	if (fd == -1)
+	if(!open_wrapper_lib(&fd_in, &fd_out)) {
+		fd_in = fd_out = open_socket_out_wrapped(host, rsync_port, bind_address, default_af_hint);
+	}
+	if (fd_in == -1 || fd_out == -1)
 		exit_cleanup(RERR_SOCKETIO);
 
 #ifdef ICONV_CONST
 	setup_iconv();
 #endif
 
-	ret = start_inband_exchange(fd, fd, user, remote_argc, remote_argv);
-
-	return ret ? ret : client_run(fd, fd, -1, argc, argv);
+	ret = start_inband_exchange(fd_in, fd_out, user, remote_argc, remote_argv);
+	ret = ret ? ret : client_run(fd_in, fd_out, -1, argc, argv);
+	close_wrapper_lib();
+	return ret;
 }
 
 static int exchange_protocols(int f_in, int f_out, char *buf, size_t bufsiz, int am_client)
