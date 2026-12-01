@@ -901,7 +901,7 @@ void set_socket_options(int fd, char *options)
  * local address comparison and the function fails.  Returns 0 on success, -1
  * on failure.  The resulting file descriptors are symmetrical.  Currently
  * only for RSYNC_CONNECT_PROG. */
-static int socketpair_tcp(int fd[2])
+int socketpair_tcp(int fd[2])
 {
 	int listener;
 	struct sockaddr_in sock;

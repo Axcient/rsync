@@ -8,6 +8,8 @@
 #include <unistd.h>
 #include <signal.h>
 
+int socketpair_tcp(int fd[2]);
+
 #define BUFF_SIZE (65536)
 #define RSYNC_WRAPPER_LIB "RSYNC_WRAPPER_LIB"
 #define RSYNC_WRAPPER_LIB_CONNECT_STR "RSYNC_WRAPPER_LIB_CONNECT_STR"
@@ -50,8 +52,6 @@ typedef struct _wrapper_ctx_t
 	 bool is_created_thread_from_proxy;
 	 int fd_in;
 	 int fd_out;
-	 int pipe_fd_in;
-	 int pipe_fd_out;
 } wrapper_ctx_t;
 
 wrapper_ctx_t st_wrapper_ctx = {
@@ -61,8 +61,6 @@ wrapper_ctx_t st_wrapper_ctx = {
     .is_created_thread_from_proxy = false,
     .fd_in = -1,
     .fd_out = -1,
-    .pipe_fd_in = -1,
-    .pipe_fd_out = -1,
 };
 
 static void unload_wrapper_library(wrapper_api_t* api, const char* err_msg)
@@ -240,31 +238,6 @@ void close_wrapper_lib(void)
 	printf("[rsync_wrap_lib] Stopping...\n");
 	st_wrapper_ctx.is_finished = true;
 
-	if(st_wrapper_ctx.pipe_fd_in != -1) {
-		close(st_wrapper_ctx.pipe_fd_in);
-		st_wrapper_ctx.pipe_fd_in = -1;
-	}
-
-	if(st_wrapper_ctx.pipe_fd_out != -1) {
-		close(st_wrapper_ctx.pipe_fd_out);
-		st_wrapper_ctx.pipe_fd_out = -1;
-	}
-
-	if(st_wrapper_ctx.is_created_thread_from_proxy) {
-		pthread_join(st_wrapper_ctx.thread_from_proxy, NULL);
-		st_wrapper_ctx.is_created_thread_from_proxy = false;
-	}
-
-	if(st_wrapper_ctx.is_created_thread_to_proxy) {
-		pthread_join(st_wrapper_ctx.thread_to_proxy, NULL);
-		st_wrapper_ctx.is_created_thread_to_proxy = false;
-	}
-
-	if(st_wrapper_ctx.rsync_ctx) {
-		st_api.func_destroy_rsync_proxy(st_wrapper_ctx.rsync_ctx);
-		st_wrapper_ctx.rsync_ctx = NULL;
-	}
-
 	if(st_wrapper_ctx.fd_in != -1) {
 		close(st_wrapper_ctx.fd_in);
 		st_wrapper_ctx.fd_in = -1;
@@ -275,36 +248,55 @@ void close_wrapper_lib(void)
 		st_wrapper_ctx.fd_out = -1;
 	}
 
+	printf("[rsync_wrap_lib] Stopping thread_to_proxy...\n");
+	if(st_wrapper_ctx.is_created_thread_to_proxy) {
+		pthread_kill(st_wrapper_ctx.thread_to_proxy, SIGUSR1);
+		pthread_join(st_wrapper_ctx.thread_to_proxy, NULL);
+		st_wrapper_ctx.is_created_thread_to_proxy = false;
+	}
+
+	printf("[rsync_wrap_lib] Stopping ctx...\n");
+	if(st_wrapper_ctx.rsync_ctx) {
+		st_api.func_destroy_rsync_proxy(st_wrapper_ctx.rsync_ctx);
+		st_wrapper_ctx.rsync_ctx = NULL;
+	}
+
+	printf("[rsync_wrap_lib] Stopping thread_from_proxy...\n");
+	if(st_wrapper_ctx.is_created_thread_from_proxy) {
+		pthread_kill(st_wrapper_ctx.thread_from_proxy, SIGUSR1);
+		pthread_join(st_wrapper_ctx.thread_from_proxy, NULL);
+		st_wrapper_ctx.is_created_thread_from_proxy = false;
+	}
+
 	unload_wrapper_library(&st_api, NULL);
 	printf("[rsync_wrap_lib] Stopped\n");
 }
 
-int open_wrapper_lib(int* fd_in, int* fd_out)
+int open_wrapper_lib(void)
 {
-	if(!fd_in || !fd_out) {
-		fprintf(stderr, "[rsync_wrap_lib] Invalid arguments\n");
-		return 0;
-	}
+	int fd[2];
 
-	*fd_in = -1;
-	*fd_out = -1;
+	if (socketpair_tcp(fd) != 0) {
+		fprintf(stderr, "[rsync_wrap_lib] socketpair_tcp failed\n");
+		return -1;
+	}
 
 	char *wrapper_lib = getenv(RSYNC_WRAPPER_LIB);
 	char *wrapper_lib_connect = getenv(RSYNC_WRAPPER_LIB_CONNECT_STR);
 	if(!wrapper_lib || !wrapper_lib_connect) {
-		return 0;
+		return -1;
 	}
 
 	if(!load_wrapper_library(wrapper_lib, &st_api)) {
 		fprintf(stderr, "[rsync_wrap_lib] Failed loading lib function from %s\n", wrapper_lib);
-		return 0;
+		return -1;
 	}
 
 	st_wrapper_ctx.rsync_ctx = st_api.func_create_rsync_proxy(wrapper_lib_connect);
 	if(!st_wrapper_ctx.rsync_ctx){
 		fprintf(stderr, "[rsync_wrap_lib] Failed to create context: %s\n", st_api.func_last_error());
 		close_wrapper_lib();
-		return 0;
+		return -1;
 	}
 	st_wrapper_ctx.is_finished = false;
 
@@ -314,15 +306,15 @@ int open_wrapper_lib(int* fd_in, int* fd_out)
 	{
 		fprintf(stderr, "[rsync_wrap_lib] Failed to create write pipe: %i (%s)\n", errno, strerror(errno));
 		close_wrapper_lib();
-		return 0;
+		return -1;
 	}
 
-	st_wrapper_ctx.pipe_fd_out = pipe_to_proxy[1];
-	st_wrapper_ctx.fd_in = pipe_to_proxy[0];
+	//st_wrapper_ctx.pipe_fd_out = pipe_to_proxy[1];
+	st_wrapper_ctx.fd_in = fd[1];
 	if (pthread_create(&st_wrapper_ctx.thread_to_proxy, NULL, write_to_proxy, &st_wrapper_ctx) != 0) {
 		fprintf(stderr, "[rsync_wrap_lib] Failed to create write thread\n");
 		close_wrapper_lib();
-		return 0;
+		return -1;
 	}
 	st_wrapper_ctx.is_created_thread_to_proxy = true;
 
@@ -332,20 +324,17 @@ int open_wrapper_lib(int* fd_in, int* fd_out)
 	{
 		fprintf(stderr, "[rsync_wrap_lib] Failed to create read pipe: %i (%s)\n", errno, strerror(errno));
 		close_wrapper_lib();
-		return 0;
+		return -1;
 	}
-	st_wrapper_ctx.pipe_fd_in = pipe_from_proxy[0];
-	st_wrapper_ctx.fd_out = pipe_from_proxy[1];
+	//st_wrapper_ctx.pipe_fd_in = pipe_from_proxy[0];
+	st_wrapper_ctx.fd_out = fd[1];
 	if (pthread_create(&st_wrapper_ctx.thread_from_proxy, NULL, read_from_proxy, &st_wrapper_ctx) != 0) {
 		fprintf(stderr, "[rsync_wrap_lib] Failed to create read thread\n");
 		close_wrapper_lib();
-		return 0;
+		return -1;
 	}
 	st_wrapper_ctx.is_created_thread_from_proxy = true;
 
-	*fd_in = st_wrapper_ctx.pipe_fd_in;
-	*fd_out = st_wrapper_ctx.pipe_fd_out;
-
 	printf("[rsync_wrap_lib] Use library %s\n", wrapper_lib);
-	return 1;
+	return fd[0];
 }
