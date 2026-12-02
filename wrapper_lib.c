@@ -58,21 +58,32 @@ static void wrap_log_append_bytes(wrap_log_t* log, wrap_log_direction_t directio
 		log->head = (log->head + 1) % WRAP_LOG_ITEM_COUNT;
 		log->len--;
 	}
-	log->items[log->head].direction = direction;
-	memcpy(log->items[log->head].data, data, n);
-	log->items[log->head].size = n;
+
+	const size_t pos = (log->head + WRAP_LOG_ITEM_COUNT - log->len) % WRAP_LOG_ITEM_COUNT;
+	const size_t cnt =  n < WRAP_LOG_SIZE_MAX ? n : WRAP_LOG_SIZE_MAX;
+	log->items[pos].direction = direction;
+	memcpy(log->items[pos].data, data, cnt);
+	log->items[pos].size = cnt;
 	log->len++;
 	pthread_mutex_unlock(&log->mutex);
-	return;
 }
 
-static void wrap_log_dump_hex(FILE* fp, wrap_log_direction_t direction, const char* data, size_t size)
+static void wrap_log_dump_hex(FILE* fp, const wrap_log_item_t* item)
 {
-	fprintf(fp, direction == WRAP_LOG_DIRECTION_TO_PROXY ? "r -> p\n" : "p -> r\n ");
-	for (size_t i = 0; i < size; i++) {
-		fprintf(fp, "%02x ", (unsigned char)data[i]);
+	fprintf(fp, "%s\n", item->direction == WRAP_LOG_DIRECTION_TO_PROXY ? "r -> p" : "r <- p");
+	for (size_t i = 0; i < item->size; i++) {
+		fprintf(fp, "%02x ", (unsigned char)item->data[i]);
 		if ((i + 1) % 16 == 0) {
-			fprintf(fp, " %s\n", data + i);
+			fprintf(fp, "  ");
+			for (size_t j = 0; j < 16; j++) {
+				unsigned char ch = item->data[i - 15 + j];
+				if (ch < 32 || ch > 126) {
+					fprintf(fp, ".");
+				} else {
+					fprintf(fp, "%c", ch);
+				}
+			}
+			fprintf(fp, "\n");
 		}
 	}	
 	fprintf(fp, "\n");
@@ -99,8 +110,8 @@ static void wrap_log_flush(void)
 	pthread_mutex_lock(&st_wrap_log.mutex);
 	start = (st_wrap_log.head + WRAP_LOG_ITEM_COUNT - st_wrap_log.len) % WRAP_LOG_ITEM_COUNT;
 	for (size_t i = 0; i < st_wrap_log.len; i++) {
-		wrap_log_item_t* item = &st_wrap_log.items[(start + i) % WRAP_LOG_ITEM_COUNT];
-		wrap_log_dump_hex(fp, item->direction, item->data, item->size);
+		const wrap_log_item_t* item = &st_wrap_log.items[(start + i) % WRAP_LOG_ITEM_COUNT];
+		wrap_log_dump_hex(fp, item);
 	}
 	pthread_mutex_unlock(&st_wrap_log.mutex);
 	if (fclose(fp) != 0) {
